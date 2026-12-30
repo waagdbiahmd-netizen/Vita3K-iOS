@@ -48,7 +48,7 @@ on:
         required: false
         default: ''
       runner:
-        description: 'macOS machine to build on (e.g. macos-15, macos-26). Empty: the MAC_RUNNER variable, else macos-latest.'
+        description: 'macOS machine to build on (e.g. macos-15, macos-26). Empty: the MAC_RUNNER variable, else macos-15.'
         required: false
         default: ''
 
@@ -69,7 +69,7 @@ env:
 jobs:
   ipa:
     name: Build IPA
-    runs-on: ${{ inputs.runner || vars.MAC_RUNNER || 'macos-latest' }}
+    runs-on: ${{ inputs.runner || vars.MAC_RUNNER || 'macos-15' }}
     timeout-minutes: 150
 
     steps:
@@ -196,14 +196,14 @@ jobs:
           ccache -s
 
       - name: Save the 3DS core's ccache
-        if: always() && steps.core_built.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && github.ref_name != 'switch-core-test'
+        if: always() && steps.core_built.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && (github.ref_name == github.event.repository.default_branch || github.ref_type == 'tag')
         uses: actions/cache/save@v6
         with:
           path: ${{ steps.core_key.outputs.ccache_dir }}
           key: ccache-azahar-v2-${{ github.sha }}
 
       - name: Save the built 3DS core
-        if: steps.core_built.outputs.cache-hit != 'true' && steps.core_build.outcome == 'success' && github.event_name != 'pull_request' && github.ref_name != 'switch-core-test'
+        if: steps.core_built.outputs.cache-hit != 'true' && steps.core_build.outcome == 'success' && github.event_name != 'pull_request' && (github.ref_name == github.event.repository.default_branch || github.ref_type == 'tag')
         uses: actions/cache/save@v6
         with:
           path: artifacts-3ds
@@ -241,17 +241,17 @@ jobs:
           echo "::error::The 3DS core failed to build: this IPA has no 3DS support"
           exit 1
 
-      # Pull requests and scratch branches read the caches of main and leave none behind: theirs pushed the
-      # ones that matter out of the 10 GB a repository has
+      # Pull requests and scratch branches read the caches of the default branch and leave none behind:
+      # theirs pushed the ones that matter out of the 10 GB a repository has
       - name: Save ccache
-        if: always() && github.event_name != 'pull_request' && github.ref_name != 'switch-core-test'
+        if: always() && github.event_name != 'pull_request' && (github.ref_name == github.event.repository.default_branch || github.ref_type == 'tag')
         uses: actions/cache/save@v6
         with:
           path: ${{ steps.ccache.outputs.dir }}
           key: ccache-ios-${{ steps.paths.outputs.image }}-${{ github.sha }}
 
       - name: Save CMake check results
-        if: always() && github.event_name != 'pull_request' && github.ref_name != 'switch-core-test'
+        if: always() && github.event_name != 'pull_request' && (github.ref_name == github.event.repository.default_branch || github.ref_type == 'tag')
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/cmake-checks
@@ -262,6 +262,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NOTES: ${{ inputs.notes }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           tag="v${IPA_VERSION}"
           git fetch --unshallow --tags origin 2> /dev/null || git fetch --tags origin
@@ -282,7 +283,7 @@ jobs:
           {
             echo
             echo "## Install"
-            echo "- **AltStore / SideStore:** add the source \`https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/dist/altstore/source.json\` to get updates in-app."
+            echo "- **AltStore / SideStore:** add the source \`https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${DEFAULT_BRANCH}/dist/altstore/source.json\` to get updates in-app."
             echo "- **LiveContainer / TrollStore / other signers:** download \`$(basename "$IPA_PATH")\` below."
             echo
             echo "Build ${IPA_BUILD}, commit ${GITHUB_SHA::7}."
@@ -296,16 +297,16 @@ jobs:
               --title "Hinoki ${IPA_VERSION}" --notes-file "$notes_file"
           fi
 
-          # Update the AltStore / SideStore source on main
+          # Update the AltStore / SideStore source on the default branch
           url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}/$(basename "$IPA_PATH")"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git fetch origin main
-          git checkout -B source-update origin/main
+          git fetch origin "$DEFAULT_BRANCH"
+          git checkout -B source-update "origin/${DEFAULT_BRANCH}"
           python3 .ci/altstore-source.py dist/altstore/source.json "$GITHUB_REPOSITORY" \
             "$IPA_VERSION" "$IPA_BUILD" "$IPA_PATH" "$url" "$notes_file"
           git add dist/altstore/source.json
           if ! git diff --cached --quiet; then
             git commit -m "AltStore source: Hinoki ${IPA_VERSION}"
-            git push origin HEAD:main
+            git push origin "HEAD:${DEFAULT_BRANCH}"
           fi
